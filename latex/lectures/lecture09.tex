@@ -1,0 +1,472 @@
+% !TEX root = ../master.tex
+% Section numbering: arabic, restarting at 1 for this lecture. Set explicitly because an
+% \appendix earlier in the document (e.g. in lecture01.tex) switches \thesection to letters.
+\renewcommand{\thesection}{\arabic{section}}
+\setcounter{section}{0}
+% =============================================================================
+% lecture09.tex --- Coupling: the slider with pore-pressure feedback (thermal
+% pressurization and dilatancy).
+% Uses macros from symbols.tex (\dd, \Vl, \Dc, \order, \pitfall, \solution).
+% All labels carry the prefix l9: to avoid clashes with other lecture files.
+% Figures live in lectures/figures/: l9_event.pdf, l9_stiffness.pdf (the two sketches are TikZ, no extra files)
+% Builds on lecture03.tex (slider, ODE form, heat diffusion, finite differences).
+% =============================================================================
+
+%======================================================================
+\section{Overview}
+\label{sec:l9-overview}
+%======================================================================
+
+The slider of Lecture~3 (Section~\ref{sec:l3-slider}) produces a slip rate $V(t)$ and a stress $\tau(t)$, and the heat $\tau V$ diffuses into the rock (Section~\ref{sec:l3-heat}). This lecture closes the loop: the pore pressure in the fault zone reduces the effective normal stress, which changes the friction and therefore the heating. Two competing feedbacks are added to the slider:
+\begin{itemize}[itemsep=1pt,topsep=2pt]
+\item \textbf{thermal pressurization}: heating raises the pore pressure, which weakens the fault;
+\item \textbf{dilatancy}: fast slip opens pore space, which lowers the pore pressure and strengthens the fault.
+\end{itemize}
+The model has a single patch, so the spring $k$ stands in for the elastic interaction of the rest of the fault. The diffusion problem is that of Lecture~3, with a second field (pressure) and a non-uniform grid, which calls for the finite-volume method. The new material is the coupling itself (Section~\ref{sec:l9-model}), the finite-volume method used for the diffusion problem and its numerical consequences (Section~\ref{sec:l9-numerics}), and the checks that decide whether a coupled result can be trusted (Sections~\ref{sec:l9-results}--\ref{sec:l9-pitfalls}). All numbers quoted in the text come from computations with the stated parameters.
+
+%======================================================================
+\section{The Coupled Model}
+\label{sec:l9-model}
+%======================================================================
+
+The model combines the slider with processes in a thin zone around the fault. The sketch shows the geometry (slip, heating, temperature and pressure profiles across the fault) and the two feedback loops that are added to the slider.
+
+\begin{figure}[ht]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[>=Stealth,font=\small,
+  box/.style={draw,rounded corners=2pt,fill=blue!6,minimum width=3.4cm,minimum height=0.8cm,align=center,font=\footnotesize},
+  dil/.style={draw,rounded corners=2pt,fill=green!10,minimum width=3.0cm,minimum height=0.8cm,align=center,font=\footnotesize}]
+\def\w{0.35}
+% ---------------- (a) cross-section ----------------
+\node[font=\small\bfseries,anchor=west] at (-3.2,6.2) {(a) across the fault};
+\fill[gray!12] (-3.2,2.8) rectangle (-\w,5.2);
+\fill[gray!12] (\w,2.8) rectangle (3.2,5.2);
+\fill[orange!35] (-\w,2.8) rectangle (\w,5.2);
+\draw[orange!85!black,line width=1pt] (0,2.75) -- (0,5.25);
+\node[font=\scriptsize,gray!60!black] at (-2.5,3.05) {rock};
+\node[font=\scriptsize,gray!60!black] at (2.5,3.05) {rock};
+\draw[<->,thin] (-\w,5.4) -- (\w,5.4);
+\node[font=\scriptsize,anchor=south] at (0,5.4) {$2w$ (shear zone)};
+% slip
+\draw[->,very thick,blue!70!black] (1.9,3.2) -- (1.9,4.3) node[midway,right] {$V$};
+\draw[->,very thick,blue!70!black] (-1.9,4.3) -- (-1.9,3.2) node[midway,left] {$V$};
+% heat
+\foreach \yy in {3.4,3.9,4.4}{
+  \draw[->,thick,red!70!black] (\w+0.05,\yy) -- (1.0,\yy);
+  \draw[->,thick,red!70!black] (-\w-0.05,\yy) -- (-1.0,\yy);
+}
+\node[red!70!black,font=\scriptsize,anchor=west] at (0.55,4.85) {heat $\tau V$ flows out};
+% temperature profile
+\draw[->] (-3.2,1.9) -- (3.4,1.9) node[right,font=\scriptsize] {$y$};
+\draw[red!70!black,thick,domain=-3.2:3.2,samples=80,smooth] plot (\x,{1.9+0.75*exp(-(\x/0.9)^2)});
+\node[red!70!black,font=\scriptsize,anchor=west] at (1.0,2.45) {temperature rise $T$};
+% pressure profile
+\draw[->] (-3.2,0.3) -- (3.4,0.3) node[right,font=\scriptsize] {$y$};
+\draw[blue!70!black,thick,domain=-3.2:3.2,samples=80,smooth] plot (\x,{0.3+1.0*exp(-(\x/1.5)^2)});
+\draw[green!50!black,thick,dashed,domain=-3.2:3.2,samples=120,smooth] plot (\x,{0.3+0.75*exp(-(\x/1.5)^2)-0.35*exp(-(\x/0.4)^2)});
+\node[blue!70!black,font=\scriptsize,anchor=west] at (1.15,1.3) {pressure rise $p$};
+\node[green!50!black,font=\scriptsize,anchor=west] at (1.15,0.95) {with dilatancy};
+\draw[dotted,gray] (\w,0.3) -- (\w,2.8);
+\draw[dotted,gray] (-\w,0.3) -- (-\w,2.8);
+\node[font=\scriptsize,gray!60!black,anchor=north] at (0,0.3) {schematic profiles during an event};
+% ---------------- (b) feedbacks ----------------
+\node[font=\small\bfseries,anchor=west] at (5.0,6.2) {(b) feedback loops};
+\node[box] (B1) at (8.4,4.9) {slip rate $V$ increases};
+\node[box] (B2) at (8.4,3.75) {heating $\tau V$: temperature $T$ rises};
+\node[box] (B3) at (8.4,2.6) {pore pressure $p_f$ rises\\($+\Lambda\,\partial T/\partial t$)};
+\node[box] (B4) at (8.4,1.45) {$\sigma_{\rm eff}=\sigma-p_f$ falls};
+\node[box] (B5) at (8.4,0.3) {strength $\sigma_{\rm eff}f$ falls};
+\draw[->] (B1) -- (B2);
+\draw[->] (B2) -- (B3);
+\draw[->] (B3) -- (B4);
+\draw[->] (B4) -- (B5);
+\draw[->,very thick,orange!85!black] (B5.west) -- ++(-0.5,0) |- (B1.west);
+\node[orange!85!black,font=\scriptsize,align=center,rotate=90] at (5.55,2.6) {thermal pressurization:\\positive feedback, weakening};
+\node[dil] (D1) at (12.4,3.75) {porosity $\tilde\phi$ increases};
+\node[dil] (D2) at (12.4,2.6) {$p_f$ falls\\($-\Gamma\,\dd\tilde\phi/\dd t$)};
+\draw[->,green!50!black,thick] (B1.east) -| (D1.north);
+\draw[->,green!50!black,thick] (D1) -- (D2);
+\draw[->,green!50!black,very thick] (D2.west) -- (B3.east) node[midway,above,font=\scriptsize] {$-$};
+\node[green!50!black,font=\scriptsize,align=center] at (12.4,1.55) {dilatancy:\\negative feedback, strengthening};
+\end{tikzpicture}}
+\end{figure}
+
+
+\subsection{Effective stress in the friction law}
+
+Let $\sigma$ be the effective normal stress of Lecture~3 before any pressure change, and $p_f(t)$ the rise in pore pressure in the shear zone. The effective normal stress is $\sigma_{\rm eff}=\sigma-p_f$, and Eqs.~\eqref{eq:l3-rsf} and \eqref{eq:l3-balance} become
+\begin{equation}
+\tau=\sigma_{\rm eff}\,f(V,\theta)+\eta V,\qquad
+f=\mu^*+a\ln\frac{V}{V^*}+b\ln\frac{\theta V^*}{\Dc}.
+\label{eq:l9-balance}
+\end{equation}
+The spring law, Eq.~\eqref{eq:l3-spring}, and the aging law, Eq.~\eqref{eq:l3-aging}, are unchanged. What is new is that $\sigma_{\rm eff}$ changes with time.
+
+\subsection{Heat and pore pressure}
+
+In Lecture~3 the heat was released on the plane $y=0$. Here the shear is spread over a zone of half-thickness $w$ around the fault, so the heating rate per unit volume is $\tau V/(2w)$ inside $|y|<w$. With $\chi(y)=1$ for $|y|<w$ and $0$ outside,
+\begin{align}
+\frac{\partial T}{\partial t}&=\alpha_{th}\frac{\partial^2T}{\partial y^2}+\frac{\tau V}{2w\,\rho c}\,\chi(y),
+\label{eq:l9-heat}\\
+\frac{\partial p}{\partial t}&=\alpha_{hy}\frac{\partial^2p}{\partial y^2}+\Lambda\,\frac{\partial T}{\partial t}-\Gamma\,\frac{\dd\tilde\phi}{\dd t}\,\chi(y).
+\label{eq:l9-pressure}
+\end{align}
+The thermal diffusivity $\alpha_{th}$ is the $\alpha$ of Lecture~3. The pressure obeys the same diffusion equation with the hydraulic diffusivity $\alpha_{hy}$ and two source terms:
+\begin{itemize}[itemsep=1pt,topsep=2pt]
+\item $\Lambda\,\partial T/\partial t$ is the pressure rise caused by thermal expansion of the pore fluid, with $\Lambda$ in Pa/K (pressurization factor);
+\item $-\Gamma\,\dd\tilde\phi/\dd t$ is the pressure drop caused by the creation of pore space, with $\tilde\phi$ the dilatancy variable defined next and $\Gamma$ in Pa.
+\end{itemize}
+The pressure that enters the friction law is the average of $p$ over the shear zone, $p_f$.
+
+\subsection{Dilatancy}
+
+Sheared granular material changes volume. At a higher slip rate the grains ride up over one another and the porosity of the shear zone increases; at a lower slip rate the zone compacts again. The porosity variable $\tilde\phi$ (the porosity change, in units of the dilatancy coefficient) therefore tends toward a value that increases with the logarithm of the slip rate, and approaches it over a slip distance $L$:
+\begin{equation}
+\frac{\dd\tilde\phi}{\dd t}=-\frac{V}{L}\left(\tilde\phi-\ln\frac{V}{V^*}\right).
+\label{eq:l9-dilatancy}
+\end{equation}
+In words: if $\tilde\phi$ is below $\ln(V/V^*)$ the right-hand side is positive and the zone dilates; if it is above, the zone compacts. The rate is proportional to $V$, so nothing changes while the fault is locked, and the adjustment is complete after a slip of a few $L$.
+
+This is the same kind of law as the aging law of Lecture~3. There, $\theta$ is the age of the population of contacts on the fault: at rest the contacts age and strengthen ($\dot\theta=1$), and slip renews them and reduces $\theta$ at the rate $V\theta/\Dc$. In steady sliding the two balance at $\theta=\Dc/V$. Written as $\dot\theta=-(V/\Dc)(\theta-\Dc/V)$, Eq.~\eqref{eq:l3-aging} is a relaxation over the slip distance $\Dc$ toward a velocity-dependent steady value $\Dc/V$. Equation~\eqref{eq:l9-dilatancy} is the same relaxation over a distance $L$ toward $\ln(V/V^*)$. Both are first-order ODEs driven by $V$, and the same time integrator handles them. Here $L=\Dc$.
+
+The effect on the pore pressure follows from the volume change. The new pore space is filled by fluid that cannot flow in instantly, so at constant fluid mass the pressure drops; this is the term $-\Gamma\,\dd\tilde\phi/\dd t$ in Eq.~\eqref{eq:l9-pressure}. The lower pressure raises $\sigma_{\rm eff}$ and strengthens the fault, and flow from the surrounding rock restores the pressure on the hydraulic time scale of the shear zone. Faster slip therefore gives a stronger fault, which opposes the weakening by heating.
+
+\subsection{Closing the system}
+
+In Lecture~3 the force balance was differentiated in time to give ODEs for $x=\ln(V/V^*)$ and $\theta$ (Eq.~\eqref{eq:l3-ode}). The same step applied to Eq.~\eqref{eq:l9-balance} has one additional term, because $\sigma_{\rm eff}$ is no longer constant:
+\begin{equation}
+\dot\tau=-\dot p_f\,f+\sigma_{\rm eff}\left(a\dot x+b\frac{\dot\theta}{\theta}\right)+\eta V\dot x .
+\end{equation}
+Setting this equal to the spring law and solving for $\dot x$,
+\begin{equation}
+\boxed{\;
+\dot x=\frac{k\,(\Vl-V)+\dot p_f\,f-\sigma_{\rm eff}\,b\,\dot\theta/\theta}{\sigma_{\rm eff}\,a+\eta V},\qquad
+\dot\theta=1-\frac{V\theta}{\Dc},\qquad V=V^*e^{x}.\;}
+\label{eq:l9-ode}
+\end{equation}
+For $\dot p_f=0$ and $\sigma_{\rm eff}=\sigma$ this is Eq.~\eqref{eq:l3-ode}. The rate $\dot p_f$ is the time derivative of the zone-averaged pressure, obtained from the right-hand side of Eq.~\eqref{eq:l9-pressure}. It depends on $V$ but not on $\dot x$, so the equations can be evaluated one after the other: $V$, then $\sigma_{\rm eff}$ and $\tau$, then the diffusion right-hand sides, then $\dot p_f$, then $\dot x$.
+
+\pitfall{The term $\dot p_f f$ comes from differentiating a constraint whose coefficient depends on time. Omitting it leaves a code that runs without error and shows pressure and temperature rising, but does not satisfy the force balance (Section~\ref{sec:l9-pitfalls}).}
+
+\subsection{Parameters and scales}
+
+The slider parameters are those of Lecture~3: $\sigma=50$~MPa, $a=0.010$, $b=0.015$, $\Dc=10$~mm, $\mu^*=0.6$, $V^*=10^{-6}$~m/s, $\Vl=10^{-9}$~m/s, $\eta=5$~MPa$\cdot$s/m and $k=0.5\,k_{cr}=12.5$~MPa/m. The added parameters are in Table~\ref{tab:l9-params}. They are illustrative choices of a reasonable order of magnitude, not values for a particular fault. The values of $\Lambda$ and $w$ were chosen so that the weakening is partial: $\Lambda=0.10$~MPa/K with $w=1$~mm gives a negative effective stress (Section~\ref{sec:l9-checks}).
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{llc}
+\toprule
+Quantity & Symbol & Value \\
+\midrule
+Thermal diffusivity, heat capacity & $\alpha_{th}$, $\rho c$ & $10^{-6}$~m$^2$/s, $2.7\times10^{6}$~J/(m$^3$K) \\
+Hydraulic diffusivity & $\alpha_{hy}$ & $10^{-4}$~m$^2$/s \\
+Pressurization factor & $\Lambda$ & 0.05~MPa/K \\
+Shear-zone half-thickness & $w$ & 5~mm \\
+Dilatancy strength, distance & $\Gamma$, $L$ & 1~MPa, 10~mm \\
+\bottomrule
+\end{tabular}
+\caption{Parameters added to those of Lecture~3. Three versions of the model are compared: no coupling ($\Lambda=\Gamma=0$), thermal pressurization ($\Gamma=0$), and thermal pressurization with dilatancy.}
+\label{tab:l9-params}
+\end{table}
+
+Scales can be estimated before any computation, as in Section~\ref{sec:l3-heat}. Across the shear zone the pressure equilibrates in $w^2/\alpha_{hy}=0.25$~s and the temperature in $w^2/\alpha_{th}=25$~s, while an event lasts about 10~s. Fluid therefore escapes from the shear zone during an event, and heat stays in it. This gives bounds on the weakening. An event that releases $Q=2.95\times10^{7}$~J/m$^2$ (the computed value below) in a zone of thickness $2w$ with no loss of heat raises the temperature by $Q/(2w\rho c)=1\,093$~K, and with no loss of fluid the pressure by $\Lambda\,\Delta T=55$~MPa, more than $\sigma$. The computed rise is 995~K in temperature, close to the bound, and 17.9~MPa in pressure, a factor of three below it, because of drainage.
+
+%======================================================================
+\section{Numerical Approach}
+\label{sec:l9-numerics}
+%======================================================================
+
+\subsection{The finite-volume method}
+
+Lecture~3 derived finite differences from Taylor expansions about a node of a uniform grid. Here the grid is not uniform (Section~\ref{sec:l9-grid}), and the finite-volume method is simpler to derive and to check. It starts from a balance for a small piece of rock, a \emph{cell}, and not from the differential equation at a point. The equations are solved on the half-space $y\ge0$.
+
+\paragraph{Cell balance.} Divide the half-space into $N$ cells. Cell $i$ extends from the face $y_{i-1/2}$ to the face $y_{i+1/2}$, has width $h_i$ and center $c_i$ (sketch below). Integrate the heat equation, Eq.~\eqref{eq:l9-heat}, over the cell:
+\begin{equation}
+\frac{\dd}{\dd t}\int_{y_{i-1/2}}^{y_{i+1/2}}T\,\dd y=\alpha_{th}\left[\frac{\partial T}{\partial y}\right]_{y_{i-1/2}}^{y_{i+1/2}}+\int_{y_{i-1/2}}^{y_{i+1/2}}\frac{\tau V}{2w\,\rho c}\,\chi\,\dd y .
+\end{equation}
+The integral of $\partial^2T/\partial y^2$ over the cell is exactly the difference of the gradients at its two faces. Let $T_i$ be the mean temperature of the cell, so that the left-hand side is $h_i\,\dd T_i/\dd t$, and let $F_{i\pm1/2}=\alpha_{th}\,\partial T/\partial y$ at the faces. Then
+\begin{equation}
+h_i\frac{\dd T_i}{\dd t}=F_{i+1/2}-F_{i-1/2}+h_i\,\chi_i\,\frac{\tau V}{2w\,\rho c}.
+\label{eq:l9-fv}
+\end{equation}
+In words: the temperature content of the cell changes because of what crosses its two faces and what is produced inside it. The flux $F$ is positive where $T$ increases with $y$. Heat flows from warm to cold, so a positive $F_{i+1/2}$ brings heat into the cell through its right face, and a positive $F_{i-1/2}$ takes heat out through its left face. Here $\chi_i=1$ for cells inside the shear zone and $0$ outside; the edge $y=w$ is made a cell edge, so that the source integrates exactly. Equation~\eqref{eq:l9-fv} has no approximation yet.
+
+\paragraph{Flux at a face.} The only approximation is the flux. The cell values are known at the centers, so the gradient at a face is replaced by the slope between the two neighboring centers:
+\begin{equation}
+F_{i+1/2}\approx\alpha_{th}\,\frac{T_{i+1}-T_i}{c_{i+1}-c_i}.
+\label{eq:l9-flux}
+\end{equation}
+On a uniform grid, $c_{i+1}-c_i=h$ and Eq.~\eqref{eq:l9-fv} becomes $\dd T_i/\dd t=\alpha_{th}(T_{i+1}-2T_i+T_{i-1})/h^2+\dots$, the central-difference scheme of Lecture~3 obtained by a different route. No Taylor expansion on unequal spacings is needed, and if the diffusivity varied with $y$ the flux would simply use its value at the face.
+
+\paragraph{Boundaries.} The fault plane $y=0$ is the left face of cell 1. By symmetry there is no flux through it, $F_{1/2}=0$. At the far end the temperature is zero at the face $y_N$, which is $h_N/2$ from the center of the last cell, so $F_{N+1/2}=-\alpha_{th}\,T_N/(h_N/2)$.
+
+\paragraph{Pressure.} The pressure equation, Eq.~\eqref{eq:l9-pressure}, is treated in the same way with $\alpha_{hy}$. Its two source terms are integrated over the cell as well, and give $h_i\,(\Lambda\,\dd T_i/\dd t-\Gamma\,\chi_i\,\dd\tilde\phi/\dd t)$ on the right-hand side.
+
+\paragraph{Conservation.} Each interior face appears twice in the sum of Eq.~\eqref{eq:l9-fv} over all cells, once with each sign, so the fluxes cancel in pairs:
+\begin{equation}
+\sum_i h_i\frac{\dd T_i}{\dd t}=F_{N+1/2}-F_{1/2}+\sum_i h_i\chi_i\,\frac{\tau V}{2w\,\rho c}.
+\end{equation}
+With $F_{1/2}=0$ and $\sum_ih_i\chi_i=w$, the heat stored in the rock on one side increases at the rate $\tau V/2$ minus the loss through the far boundary. This holds exactly for any grid, and it is the budget of check~2 in Section~\ref{sec:l9-checks}.
+
+The sketch shows the grid and the flux balance of one cell.
+
+\begin{figure}[ht]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[>=Stealth,font=\small]
+% ---------------- (a) the whole grid ----------------
+\node[font=\small\bfseries,anchor=west] at (-0.2,7.3) {(a) non-uniform grid, $y\ge0$};
+\def\ya{5.2}\def\ha{0.8}
+\foreach \xl/\xr/\cc in {0/0.6/orange!30,0.6/1.2/orange!30,1.2/1.8/orange!30,1.8/2.4/orange!30,
+                        2.4/3.2/blue!6,3.2/4.2/blue!6,4.2/5.4/blue!6,5.4/6.8/blue!6,6.8/8.4/blue!6,8.4/10.2/blue!6}
+  \draw[fill=\cc] (\xl,\ya) rectangle (\xr,\ya+\ha);
+\foreach \x in {0.3,0.9,1.5,2.1,2.8,3.7,4.8,6.1,7.6,9.3} \fill (\x,\ya+0.4) circle (1.3pt);
+\draw[line width=1.6pt,orange!85!black] (0,\ya-0.05) -- (0,\ya+\ha+0.05);
+\foreach \kk in {0,...,4} \draw[gray,thin] (-0.3,\ya+0.16*\kk) -- (0,\ya+0.16*\kk+0.2);
+\node[font=\scriptsize,anchor=north] at (0,\ya-0.05) {$y=0$};
+\node[font=\scriptsize,anchor=north] at (2.4,\ya-0.05) {$y=w$};
+\node[font=\scriptsize,anchor=north] at (10.2,\ya-0.05) {$y_N$};
+\draw[decorate,decoration={brace,amplitude=3pt}] (0,\ya+\ha+0.12) -- (2.4,\ya+\ha+0.12)
+  node[midway,above=3pt,font=\scriptsize] {shear zone: $\chi_i=1$, $h_i=\Delta y_0$};
+\draw[decorate,decoration={brace,amplitude=3pt}] (2.4,\ya+\ha+0.12) -- (10.2,\ya+\ha+0.12)
+  node[midway,above=3pt,font=\scriptsize] {$\chi_i=0$, each $h_i$ a factor 1.1 larger than $h_{i-1}$};
+\node[font=\scriptsize,align=left,anchor=east] at (-0.45,\ya+0.4) {symmetry:\\$F_{1/2}=0$};
+\node[font=\scriptsize,align=left,anchor=west] at (10.35,\ya+0.4) {$T=p=0$\\$F_{N+1/2}=-\alpha\,T_N/(h_N/2)$};
+% ---------------- (b) three cells ----------------
+\node[font=\small\bfseries,anchor=west] at (-0.2,3.9) {(b) three neighboring cells: flux balance of cell $i$};
+\def\yb{1.6}\def\hb{1.9}
+\def\xa{0.6}\def\xb{3.4}\def\xc{6.8}\def\xd{10.4}   % edges of cells i-1, i, i+1
+\draw[fill=blue!6] (\xa,\yb) rectangle (\xb,\yb+\hb);
+\draw[fill=blue!18] (\xb,\yb) rectangle (\xc,\yb+\hb);
+\draw[fill=blue!6] (\xc,\yb) rectangle (\xd,\yb+\hb);
+\node[font=\footnotesize] at ({(\xa+\xb)/2},\yb+\hb-0.25) {cell $i-1$};
+\node[font=\footnotesize] at ({(\xb+\xc)/2},\yb+\hb-0.25) {cell $i$};
+\node[font=\footnotesize] at ({(\xc+\xd)/2},\yb+\hb-0.25) {cell $i+1$};
+% centers and values
+\fill ({(\xa+\xb)/2},\yb+0.45) circle (1.6pt) node[below=2pt,font=\footnotesize] {$T_{i-1}$};
+\fill ({(\xb+\xc)/2},\yb+0.45) circle (1.6pt) node[below=2pt,font=\footnotesize] {$T_i$};
+\fill ({(\xc+\xd)/2},\yb+0.45) circle (1.6pt) node[below=2pt,font=\footnotesize] {$T_{i+1}$};
+% faces
+\node[font=\scriptsize,anchor=north] at (\xb,\yb-0.05) {$y_{i-1/2}$};
+\node[font=\scriptsize,anchor=north] at (\xc,\yb-0.05) {$y_{i+1/2}$};
+% fluxes through the faces
+\draw[->,very thick,red!70!black] (\xb-0.7,\yb+1.0) -- (\xb+0.7,\yb+1.0) node[pos=0.12,above,font=\scriptsize] {$F_{i-1/2}$};
+\draw[->,very thick,red!70!black] (\xc-0.7,\yb+1.0) -- (\xc+0.7,\yb+1.0) node[pos=0.12,above,font=\scriptsize] {$F_{i+1/2}$};
+% source (distributed over the cell)
+\node[orange!85!black,font=\scriptsize,align=center] at ({(\xb+\xc)/2},\yb+1.0) {source\\$\chi_i\,\tau V/(2w\rho c)$};
+% widths and center distance
+\draw[<->] (\xb,\yb-0.65) -- (\xc,\yb-0.65) node[midway,below,font=\scriptsize] {$h_i$};
+\draw[<->] ({(\xb+\xc)/2},\yb-1.2) -- ({(\xc+\xd)/2},\yb-1.2) node[midway,below,font=\scriptsize] {$c_{i+1}-c_i$};
+\draw[dotted,gray] ({(\xb+\xc)/2},\yb+0.45) -- ({(\xb+\xc)/2},\yb-1.2);
+\draw[dotted,gray] ({(\xc+\xd)/2},\yb+0.45) -- ({(\xc+\xd)/2},\yb-1.2);
+\draw[dotted,gray] (\xb,\yb) -- (\xb,\yb-0.65);
+\draw[dotted,gray] (\xc,\yb) -- (\xc,\yb-0.65);
+% balance
+\node[font=\footnotesize,anchor=west,align=left] at (0.6,-0.75)
+ {$h_i\,\dfrac{\dd T_i}{\dd t}=F_{i+1/2}-F_{i-1/2}+h_i\,\chi_i\,\dfrac{\tau V}{2w\rho c}$,\qquad
+  $F_{i+1/2}=\alpha_{th}\,\dfrac{T_{i+1}-T_i}{c_{i+1}-c_i}$};
+\end{tikzpicture}}
+\end{figure}
+
+\subsection{Grid and the ODE system}
+\label{sec:l9-grid}
+
+Lecture~3 ended with the conclusion that a uniform grid cannot serve both the millimeter scale of the shear zone and the hundreds of meters over which pressure diffuses in a cycle (Problem~5 there). The grid used here has 10 cells of 0.5~mm in the shear zone, and each cell outside is 1.1 times wider than the previous one, up to $y_N=1$~km: 138 cells instead of $2\times10^{6}$ for a uniform grid. The last cell is about 100~m wide.
+
+Discretizing in space and leaving time continuous (method of lines) turns the problem into a single ODE system for $\mathbf u=(x,\theta,\tilde\phi,T_1,\dots,T_N,p_1,\dots,p_N)$, with 279 components, which is integrated in time like the slider of Lecture~3. The shear-zone pressure $p_f$ is the average of $p_i$ over the cells with $|y|<w$, weighted by the cell widths.
+
+\subsection{Stiffness}
+\label{sec:l9-stiff}
+
+In Lecture~3 the smallest accepted step of the explicit integrator was set by accuracy and was twenty times smaller than the stability limit. Here the stability limit decides. The explicit limit of the diffusion part is set by the smallest cell. For forward Euler it is the condition $s\le\tfrac12$ of Lecture~3, $\Delta t\le h^2/(2\alpha)$. For RK45 the limit is about $3.3/\lambda_{\max}$, with $\lambda_{\max}\approx4\alpha_{hy}/h_{\min}^2=1\,600$~s$^{-1}$ the largest eigenvalue of the diffusion operator,
+\begin{equation}
+\Delta t\lesssim\frac{3.3\,h_{\min}^2}{4\,\alpha_{hy}}=2.1\ \text{ms}.
+\label{eq:l9-limit}
+\end{equation}
+This holds at all times, however slowly the solution is changing. Starting from the initial state, explicit RK45 takes 28\,412 steps for the first 60~s, a mean of 2.1~ms, and one recurrence interval ($1.27\times10^{9}$~s) would need $6\times10^{11}$ steps. An implicit method has no such limit: Radau (an implicit Runge--Kutta method, available in \texttt{scipy.integrate.solve\_ivp}) takes 1\,947 steps for the same interval, with steps between 0.93~ms during the event and 0.77~yr in between (Figure~\ref{fig:l9-stiffness}). The reference calculations below use it, and 250~yr take about 10~s on one CPU core.
+
+A problem whose stability limit is much shorter than the time scale of the solution is called stiff. The practical rule is: when an explicit integrator takes millions of steps in the first minute of a coupled run, compare its step with Eq.~\eqref{eq:l9-limit} before changing any parameter.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.96\textwidth]{l9_stiffness}
+\caption{Left: every accepted step of the implicit integrator over one cycle of the model with thermal pressurization and dilatancy. The dashed line is the stability limit of explicit RK45, Eq.~\eqref{eq:l9-limit}. Right: magnitudes of the eigenvalues of the diffusion operator on this grid, sorted. The largest, $1.6\times10^3$~s$^{-1}$, belongs to the smallest cell.}
+\label{fig:l9-stiffness}
+\end{figure}
+
+\subsection{Initial condition and spin-up}
+
+The initial condition is that of Lecture~3 ($\theta_0=\theta_{ss}/2$, $V_0$ from the force balance), with $T=p=0$ and $\tilde\phi_0=x_0$. The first events are not representative: the recurrence intervals of the model with dilatancy are 31.54, 39.48, 40.18, 40.237, 40.241 and 40.241~yr, and the first event slips 0.72~m against 1.14~m in the periodic cycle. A run of about 200~yr (six events) is needed before the cycle can be reported to four digits.
+
+%======================================================================
+\section{Results}
+\label{sec:l9-results}
+%======================================================================
+
+Table~\ref{tab:l9-results} compares the last full event of the three versions of the model. An event is the interval in which $V>1$~mm/s. The stress drop is the drop in $\tau$ over that interval, which is smaller than the cycle-wide drop quoted in Lecture~3 (6.67~MPa) because it leaves out the slow slip before and after the event. With no coupling the model reproduces Lecture~3: the recurrence interval is 17.655~yr and the peak slip rate 0.77~m/s.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+ & no coupling & pressurization & with dilatancy \\
+\midrule
+Recurrence interval (yr) & 17.655 & 45.385 & 40.241 \\
+Duration of $V>1$~mm/s (s) & 12.05 & 8.68 & 10.95 \\
+Peak slip rate (m/s) & 0.767 & 1.83 & 1.34 \\
+Slip in the event (m) & 0.43 & 1.31 & 1.14 \\
+Stress drop in the event (MPa) & 5.31 & 16.36 & 14.29 \\
+Peak pore-pressure rise (MPa) & 0 & 23.2 & 17.9 \\
+Minimum $\sigma_{\rm eff}$ (MPa) & 50 & 26.8 & 32.1 \\
+Peak shear-zone temperature rise (K) & 419 & 1\,109 & 995 \\
+\bottomrule
+\end{tabular}
+\caption{The last full event of each model (250~yr, relative tolerance $10^{-8}$). Thermal pressurization lengthens the recurrence interval by a factor 2.6, triples the stress drop and increases the peak slip rate by a factor 2.4. Dilatancy removes about a quarter of the pressure rise and part of each of these changes.}
+\label{tab:l9-results}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.96\textwidth]{l9_event}
+\caption{The last full event of the three models against time since $V$ first exceeds 1~mm/s. (a) Slip rate. (b) Shear stress. (c) Pore-pressure rise in the shear zone. (d) Temperature rise in the shear zone.}
+\label{fig:l9-event}
+\end{figure}
+
+The mechanism follows from the feedback loop. Slip heats the shear zone, the heat raises the pore pressure within seconds (Figure~\ref{fig:l9-event}c,d), and $\sigma_{\rm eff}$ falls from 50 to 26.8~MPa. The friction falls with it, so the stress drop and the slip rate increase, and the larger drop takes longer to reload at the rate $k\Vl$. Dilatancy acts in the opposite sense: the pressure rise is smaller, so the weakening, the slip and the heating are all smaller. In each case the stress drop equals $k$ times the event slip to within 0.4\%.
+
+%======================================================================
+\section{Checks on a Coupled Result}
+\label{sec:l9-checks}
+%======================================================================
+
+\paragraph{1. Switch the coupling off.} With $\Lambda=\Gamma=0$ the pressure stays zero and the model must give Lecture~3 again. It does: recurrence 17.65531~yr and peak slip rate 0.767~m/s.
+
+\paragraph{2. Heat budget.} As in Section~\ref{sec:l3-fd-verify}, the heat stored in the rock on one side must equal $\tfrac12\int\tau V\,\dd t$ minus what has left through the far boundary. The relative difference over 250~yr is $4\times10^{-13}$, $3\times10^{-12}$ and $3\times10^{-12}$ for the three models. This tests the implementation of the source and the boundary. It does not test the physics, and it would close equally well with a wrong $\Lambda$.
+
+\paragraph{3. Stress drop and slip.} Over a cycle $\tau$ returns to its starting value, so the slip per cycle must be $\Vl T_{rec}$: 0.557, 1.432 and 1.270~m. The event slip is smaller by 0.12 to 0.13~m, which accumulates at rates below 1~mm/s outside the event. Within the event, stress drop $=k\times$ slip to 0.4\% (the check of Lecture~3 repeated).
+
+\paragraph{4. Constraint residual.} Carrying $\tau$ as an additional state with $\dot\tau=k(\Vl-V)$ and comparing it with Eq.~\eqref{eq:l9-balance} gives residuals below 1.6, 0.9 and 0.6~Pa over 250~yr, against a stress of $3\times10^{7}$~Pa. A larger or growing residual indicates an error in Eq.~\eqref{eq:l9-ode}, in the initial condition or in the tolerance.
+
+\paragraph{5. Print the minimum of $\sigma_{\rm eff}$.} It must stay positive: 26.8 and 32.1~MPa here. For $\Lambda=0.10$~MPa/K and $w=1$~mm the pressure rise reaches 131~MPa against $\sigma=50$~MPa, $\sigma_{\rm eff}$ falls to $-81$~MPa, the peak slip rate is 11~m/s and the integrator stops with an error after 1\,474 steps. The model is outside its range, and a run that did not stop would also be wrong.
+
+\paragraph{6. Tolerance and grid, with the physics held fixed.} Over 200~yr, relative tolerances $10^{-4}$, $10^{-6}$, $10^{-8}$ and $10^{-10}$ take 1\,532, 4\,340, 12\,091 and 29\,580 steps and give recurrence intervals 40.2776, 40.2371, 40.2370 and 40.2370~yr. Halving the first cell (0.5 to 0.25~mm) changes the recurrence from 40.237 to 40.209~yr (0.07\%) and the peak temperature from 994.9 to 992.2~K; reducing the growth ratio from 1.1 to 1.05 changes the recurrence to 40.218~yr. The shear-zone thickness $w$ is not changed in this test, which is essential (next section).
+
+\paragraph{7. Diffusion solver against an exact solution.} For constant $V$ and $\tau$ the source $q=\tau V/(2w\rho c)$ is constant inside $|y|<w$, and the temperature has the closed form
+\begin{equation}
+T(y,t)=q\int_0^t\tfrac12\left[\operatorname{erf}\frac{w-y}{2\sqrt{\alpha_{th}s}}+\operatorname{erf}\frac{w+y}{2\sqrt{\alpha_{th}s}}\right]\dd s .
+\end{equation}
+The largest difference between the numerical solution at the cell centers and this expression, divided by the largest exact value, is $3.1\times10^{-3}$, $8.5\times10^{-4}$, $2.6\times10^{-4}$ and $9.3\times10^{-5}$ at $t=100$~s for first cells of 1.25, 0.625, 0.3125 and 0.156~mm (growth ratio 1.025). The error falls by a factor of 2.8 to 3.7 per halving of the cells, close to the factor 4 of a second-order scheme. For the 0.156~mm cell the error is $4.5\times10^{-4}$ with the growth ratio 1.1 used in the model and $1.8\times10^{-4}$ with 1.05: when the rate falls below second order, another parameter (here the growth ratio) limits the error.
+
+%======================================================================
+\section{Pitfalls and Symptoms}
+\label{sec:l9-pitfalls}
+%======================================================================
+
+\paragraph{The source thickness is a parameter, not a grid property.} If the heat is placed in the first cell of the grid, its thickness equals the grid spacing, and refinement changes the physics. With first cells of 2, 1, 0.5 and 0.25~mm the peak temperature is 3\,020, 5\,147, 7\,208 and 8\,584~K and the recurrence interval 53.1, 55.9, 56.6 and 56.9~yr: nothing converges, yet each run looks reasonable by itself. With the thickness held at 5~mm the same refinement gives 1\,014, 995 and 992~K and 40.40, 40.24 and 40.21~yr, which is convergence. A refinement test is meaningful only when everything but the grid is held fixed.
+
+\paragraph{Omitting the pressure-rate term.} A code that drops $\dot p_f f$ from Eq.~\eqref{eq:l9-ode} runs to completion with pressure and temperature that evolve as expected. It gives a recurrence of 17.653~yr (the uncoupled value to within 0.002~yr), a peak pressure rise of 6.1~MPa instead of 17.9, a temperature of 402~K instead of 995, and a peak slip rate of 0.775~m/s instead of 1.34. Only check~4 reveals it: the constraint residual reaches 3.2~MPa, about 10\% of the stress, against 0.6~Pa in the correct code.
+
+\paragraph{Explicit integration of the coupled system.} The explicit step limit, Eq.~\eqref{eq:l9-limit}, is 2.1~ms and falls as $h_{\min}^2$. Halving the first cell makes an explicit run four times more expensive and leaves the implicit one nearly unchanged (12\,091 and 12\,358 steps in 200~yr for first cells of 0.5 and 0.25~mm).
+
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{p{0.38\textwidth}p{0.55\textwidth}}
+\toprule
+Symptom & Likely cause \\
+\midrule
+Run stops after the first events with a step-size error & negative $\sigma_{\rm eff}$ (print the minimum) \\
+Explicit integrator takes millions of steps in the first minute & stability limit $\propto h_{\min}^2/\alpha_{hy}$, Eq.~\eqref{eq:l9-limit} \\
+Peak temperature changes by a factor under grid refinement & source thickness tied to the grid spacing \\
+Constraint residual of megapascals, cycle looks reasonable & term $\dot p_f f$ missing, or wrong sign of $\dot p_f$ \\
+Coupled recurrence equal to the uncoupled one & coupling not acting on $\dot x$ \\
+Heat budget off by a few percent & source weights, factor 2 for two sides, boundary flux \\
+Recurrence interval different at each event & spin-up not complete \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%======================================================================
+\section{Summary}
+\label{sec:l9-summary}
+%======================================================================
+
+\begin{itemize}[itemsep=2pt,topsep=2pt]
+\item Replacing $\sigma$ by $\sigma-p_f$ in the friction law couples the slider to diffusion across the fault. Differentiating the force balance gives the equations of Lecture~3 plus one term, $\dot p_f f$.
+\item Thermal pressurization weakens the fault; dilatancy strengthens it. The dilatancy law is a relaxation ODE of the same form as the aging law.
+\item Heat stays in the shear zone during an event and fluid leaves it, so the pressure rise is well below the undrained bound and $\sigma_{\rm eff}$ stays positive.
+\item The diffusion part makes the system stiff: the explicit step limit is set by the smallest cell, 2.1~ms here, and an implicit integrator needs $10^{8}$ times fewer steps per cycle.
+\item The finite-volume method balances the content of each cell against the fluxes through its faces; it conserves heat exactly on any grid and reduces to central differences on a uniform one.
+\item Checks: the uncoupled limit, the heat budget, stress drop against slip, the constraint residual, the sign of $\sigma_{\rm eff}$, refinement with the physics held fixed, and an exact solution of the diffusion problem.
+\end{itemize}
+
+%======================================================================
+\section{Notation}
+\label{sec:l9-notation}
+%======================================================================
+
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+Symbol & Meaning \\
+\midrule
+$p$, $p_f$ & pore-pressure rise; its average over the shear zone \\
+$\sigma_{\rm eff}=\sigma-p_f$ & effective normal stress \\
+$w$, $\chi(y)$ & shear-zone half-thickness; indicator of $|y|<w$ \\
+$\alpha_{th}$, $\alpha_{hy}$ & thermal and hydraulic diffusivity \\
+$\Lambda$ & pressurization factor (Pa/K) \\
+$\tilde\phi$, $\Gamma$, $L$ & dilatancy variable, strength (Pa), evolution distance \\
+$h_i$, $c_i$, $\chi_i$ & cell width, cell center, 1 inside the shear zone and 0 outside \\
+$F_{i\pm1/2}$ & flux through a cell face \\
+$h_{\min}$ & smallest cell width \\
+$\lambda_{\max}$ & largest eigenvalue magnitude of the diffusion operator \\
+$T_{rec}$ & recurrence interval \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%======================================================================
+\section{Suggested Reading}
+\label{sec:l9-reading}
+%======================================================================
+
+\begin{itemize}[itemsep=2pt,topsep=2pt]
+\item J.\,R.\ Rice (2006), Heating and weakening of faults during earthquake slip, \emph{J.\ Geophys.\ Res.}\ 111, B05311. Pressurization factor, drained and undrained limits.
+\item P.\ Segall and J.\,R.\ Rice (1995), Dilatancy, compaction, and slip instability of a fluid-infiltrated fault, \emph{J.\ Geophys.\ Res.}\ 100, 22155--22171. The dilatancy law, Eq.~\eqref{eq:l9-dilatancy}.
+\item P.\ Segall, A.\,M.\ Rubin, A.\,M.\ Bradley and J.\,R.\ Rice (2010), Dilatant strengthening as a mechanism for slow slip events, \emph{J.\ Geophys.\ Res.}\ 115, B12305.
+\item H.\ Noda and N.\ Lapusta (2010), Three-dimensional earthquake sequence simulations with evolving temperature and pore pressure due to shear heating, \emph{J.\ Geophys.\ Res.}\ 115, B12314.
+\item E.\ Hairer and G.\ Wanner (1996), \emph{Solving Ordinary Differential Equations II: Stiff and Differential-Algebraic Problems}, Springer. Stiffness and implicit Runge--Kutta methods.
+\end{itemize}
+
+%======================================================================
+\section{Practice Problems: Numerical Pitfalls}
+\label{sec:l9-problems}
+%======================================================================
+
+\subsection*{Problem 1: the cost of an explicit integrator}
+
+The smallest cell is 0.5~mm and $\alpha_{hy}=10^{-4}$~m$^2$/s. Estimate the largest stable step of explicit RK45 and the number of steps for one recurrence interval of 40.24~yr. Repeat for a smallest cell of 0.25~mm.
+
+\solution The largest eigenvalue is $4\alpha_{hy}/h_{\min}^2=1\,600$~s$^{-1}$, so $\Delta t\le3.3/1\,600=2.1$~ms. One interval is $1.27\times10^{9}$~s, which gives $6\times10^{11}$ steps. For 0.25~mm, $\lambda_{\max}=6\,400$~s$^{-1}$, $\Delta t\le0.52$~ms, and the number of steps is four times larger. The implicit method takes 12\,091 and 12\,358 steps in 200~yr for these two grids. The estimate is a lower bound on the explicit cost, since accuracy can demand smaller steps than stability.
+
+\subsection*{Problem 2: the undrained bound}
+
+An event releases $2.95\times10^{7}$~J/m$^2$ in a shear zone with $w=5$~mm, $\rho c=2.7\times10^{6}$~J/(m$^3$K) and $\Lambda=0.05$~MPa/K. A simulation gives a peak temperature rise of 995~K and a peak pressure rise of 17.9~MPa, with $\sigma=50$~MPa. Are these consistent?
+
+\solution With no loss of heat, $\Delta T=2.95\times10^{7}/(2\times0.005\times2.7\times10^{6})=1\,093$~K, and the computed 995~K is 9\% below it, as expected: heat takes $w^2/\alpha_{th}=25$~s to leave the zone, longer than the 11~s event. With no loss of fluid, $\Lambda\Delta T=54.6$~MPa, more than $\sigma$. The computed 17.9~MPa is a factor of three lower because the hydraulic time $w^2/\alpha_{hy}=0.25$~s is short compared with the event. Both values are consistent. A pressure rise above 54.6~MPa would indicate an error.
+
+\subsection*{Problem 3: a refinement test that does not converge}
+
+A heat source is applied in the first grid cell. For first cells of 2, 1, 0.5 and 0.25~mm the peak temperature is 3\,020, 5\,147, 7\,208 and 8\,584~K. Is the code wrong?
+
+\solution Not necessarily. The thickness of the heated layer equals the cell width, so each refinement puts the same heat in a thinner layer and changes the physical problem. The temperature rises roughly in inverse proportion to the width until diffusion over the event time (about 3~mm for heat) spreads it, which is why the increase slows from a factor 1.7 to 1.2. With the thickness fixed at 5~mm the same refinement gives 1\,014, 995 and 992~K. The shear-zone thickness is a parameter chosen from the physics; the grid must resolve it.
+
+\subsection*{Problem 4: a coupled code that runs without error}
+
+A code for the model with thermal pressurization and dilatancy gives a recurrence of 17.653~yr, a peak pressure rise of 6.1~MPa, a peak temperature of 402~K and a peak slip rate of 0.775~m/s. The heat budget closes to $10^{-12}$. Identify the error without a reference solution.
+
+\solution The recurrence coincides with the uncoupled value (17.655~yr) to 0.002~yr, although the pressure rises by 6~MPa, which should change the stress drop and with it the recurrence. Coupling that has no effect on the cycle suggests that it does not act on the slip rate. The heat budget does not detect this, because the diffusion is solved correctly. The constraint residual does: it reaches 3.2~MPa, about 10\% of the stress. The error is the omission of $\dot p_f f$ from the numerator of Eq.~\eqref{eq:l9-ode}.
